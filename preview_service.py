@@ -1,16 +1,15 @@
 """
 Haircut preview generator (virtual try-on on the user's own photo).
 
-Uses input_fidelity="high" so the person's FACE is preserved across the edit
-(default is "low", which lets the face drift). Requires API Organization
-Verification for the image model.
+The prompt tells the model to keep the person's face unchanged. Requires API
+Organization Verification for the image model.
 """
 import os
 from typing import Optional
 
 from image_utils import to_png_buffer
 
-IMAGE_MODEL = os.getenv("HAIRLENS_IMAGE_MODEL", "gpt-image-1")
+IMAGE_MODEL = os.getenv("HAIRLENS_IMAGE_MODEL", "gpt-image-2.5-flare")
 IMAGE_QUALITY = os.getenv("HAIRLENS_IMAGE_QUALITY", "medium")  # low | medium | high
 
 
@@ -24,7 +23,8 @@ def generate_preview(client, image_bytes: bytes, cut_name: str) -> Optional[str]
         "beautify, slim, age, or otherwise alter the face. The person must "
         "stay clearly recognizable as the same individual. Photorealistic."
     )
-    kwargs = dict(
+    # No input_fidelity: GPT Image 2 and later do not use it.
+    result = client.images.edit(
         model=IMAGE_MODEL,
         image=photo,
         prompt=prompt,
@@ -32,8 +32,4 @@ def generate_preview(client, image_bytes: bytes, cut_name: str) -> Optional[str]
         quality=IMAGE_QUALITY,
         n=1,
     )
-    if not IMAGE_MODEL.startswith("gpt-image-2"):
-        kwargs["input_fidelity"] = "high"
-
-    result = client.images.edit(**kwargs)
     return f"data:image/png;base64,{result.data[0].b64_json}"
