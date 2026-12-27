@@ -1,6 +1,7 @@
 import os
 import json
 import base64
+import logging
 from typing import Any, Dict
 
 from fastapi import FastAPI, File, UploadFile, Form
@@ -8,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
-from openai import OpenAI
+from openai import OpenAI, AuthenticationError
 from dotenv import load_dotenv
 
 from product_service import recommend_products
@@ -17,12 +18,17 @@ from preview_service import generate_preview
 
 load_dotenv()
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+# strip() guards against spaces or newlines pasted into the host's env settings
+OPENAI_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
 MODEL = os.getenv("HAIRLENS_MODEL", "gpt-4o")
 
 client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 app = FastAPI(title="HairLens")
+logger = logging.getLogger("hairlens")
+
+# Shown to visitors instead of raw API errors, which can include key details.
+UNAVAILABLE = "HairLens is temporarily unavailable. Please try again later."
 
 app.add_middleware(
     CORSMiddleware,
@@ -172,8 +178,13 @@ async def analyze(file: UploadFile = File(...)):
         return JSONResponse(content={"analysis": analysis,
                                      "recommendations": products,
                                      "haircuts": haircuts})
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+    except AuthenticationError:
+        logger.error("OpenAI rejected OPENAI_API_KEY. Update it in the host's environment.")
+        return JSONResponse(status_code=503, content={"error": UNAVAILABLE})
+    except Exception:
+        logger.exception("Analysis failed")
+        return JSONResponse(status_code=500,
+                            content={"error": "Analysis failed. Please try again."})
 
 
 @app.post("/preview")
@@ -185,13 +196,19 @@ async def preview(file: UploadFile = File(...), cut: str = Form(...)):
         image_bytes = await file.read()
         data_url = generate_preview(client, image_bytes, cut)
         return JSONResponse(content={"image": data_url, "cut": cut})
+    except AuthenticationError:
+        logger.error("OpenAI rejected OPENAI_API_KEY. Update it in the host's environment.")
+        return JSONResponse(status_code=503, content={"error": UNAVAILABLE})
     except Exception as e:
+        logger.exception("Preview failed")
         msg = str(e)
         if "must be verified" in msg or "organization" in msg.lower():
             msg = ("Image model needs org verification. Verify once at "
                    "platform.openai.com/settings/organization/general, then retry.")
         elif "safety" in msg.lower() or "moderation" in msg.lower():
             msg = "The image model declined this edit. Try a clearer, front-facing photo."
+        else:
+            msg = "Preview failed. Please try again."
         return JSONResponse(status_code=500, content={"error": msg})
 
 
